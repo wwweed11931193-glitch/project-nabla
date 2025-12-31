@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>PROJECT NABLA: PHASE 6</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; }
+        #overlay {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            color: #fff; font-family: 'Courier New', sans-serif; text-align: center; pointer-events: none;
+            font-size: 16px; letter-spacing: 2px; text-shadow: 0 0 10px rgba(0,255,255,0.5);
+        }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <div id="overlay">
+        PROJECT ∇ (NABLA)<br>
+        PHASE 6: NEURAL LINK READY<br>
+        <span style="font-size:12px; opacity:0.7;">[CLICK VR BUTTON]</span>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+        // --- CORE CONFIGURATION (THE CHIMERA) ---
+        const CONFIG = {
+            count: 30000,       // 粒子数 (Quest 3限界突破設定)
+            gamma: 40.0,        // 脳波同調周波数 (Hz)
+            speed: 0.2          // 流体速度
+        };
+
+        let scene, camera, renderer, particles;
+        const clock = new THREE.Clock();
+
+        init();
+        animate();
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x000000);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.01, 100);
+            
+            // Renderer Optimization
+            renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.xr.enabled = true;
+            document.body.appendChild(renderer.domElement);
+            document.body.appendChild(VRButton.createButton(renderer));
+
+            // --- GPGPU PARTICLE SYSTEM (CPUバイパス) ---
+            const geometry = new THREE.BufferGeometry();
+            const posArray = new Float32Array(CONFIG.count * 3);
+            const randomArray = new Float32Array(CONFIG.count); // 個体差データ
+
+            for(let i=0; i<CONFIG.count; i++) {
+                posArray[i*3] = (Math.random()-0.5) * 10;
+                posArray[i*3+1] = (Math.random()-0.5) * 10;
+                posArray[i*3+2] = (Math.random()-0.5) * 10;
+                randomArray[i] = Math.random();
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(posArray, 3));
+            geometry.setAttribute('aRandom', new THREE.BufferAttribute(randomArray, 1));
+
+            // Shader Material: ここにMITとIsnessの魂を記述
+            const material = new THREE.ShaderMaterial({
+                uniforms: {
+                    uTime: { value: 0 },
+                    uGamma: { value: CONFIG.gamma }
+                },
+                vertexShader: `
+                    uniform float uTime;
+                    attribute float aRandom;
+                    varying vec3 vColor;
+                    varying float vAlpha;
+
+                    // Curl Noise Approximation (擬似流体)
+                    vec3 getCurl(vec3 p) {
+                        float t = uTime * 0.1;
+                        vec3 n = vec3(
+                            sin(p.y * 5.0 + t + aRandom),
+                            cos(p.z * 4.0 - t),
+                            sin(p.x * 3.0 + t)
+                        );
+                        return n * 0.02;
+                    }
+
+                    void main() {
+                        vec3 pos = position;
+                        
+                        // 動きの計算
+                        pos += getCurl(pos + vec3(uTime*0.1));
+                        
+                        // 呼吸 (Expansion/Contraction)
+                        float breath = sin(uTime * 0.5) * 0.5 + 0.5; // 0.0~1.0
+                        pos += normal * breath * 0.5;
+
+                        vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+                        gl_Position = projectionMatrix * mvPosition;
+                        
+                        // 距離に応じてサイズ変化
+                        gl_PointSize = (40.0 * aRandom + 10.0) / -mvPosition.z;
+
+                        // 色彩: Cyan to Magenta Gradient
+                        vec3 c1 = vec3(0.0, 1.0, 1.0); // Cyan
+                        vec3 c2 = vec3(1.0, 0.0, 1.0); // Magenta
+                        vColor = mix(c1, c2, sin(uTime + aRandom * 10.0) * 0.5 + 0.5);
+                    }
+                `,
+                fragmentShader: `
+                    uniform float uTime;
+                    uniform float uGamma;
+                    varying vec3 vColor;
+                    
+                    void main() {
+                        // 円形カット
+                        vec2 uv = gl_PointCoord.xy - 0.5;
+                        float dist = length(uv);
+                        if (dist > 0.5) discard;
+
+                        // --- [MIT] 40Hz Entrainment Logic ---
+                        // 輝度を変調させる。完全な黒点滅は避け、明滅深度を調整
+                        // sin波: -1~1 -> 0~1に変換し、強度を掛け合わせる
+                        float flicker = 0.5 + 0.5 * sin(uTime * uGamma * 6.28318);
+                        float strength = 0.8 + 0.2 * flicker; // 常に80%以上の明るさは維持しつつ揺らす
+
+                        // 中心発光
+                        float glow = 1.0 - (dist * 2.0);
+                        glow = pow(glow, 2.0);
+
+                        gl_FragColor = vec4(vColor * strength, glow);
+                    }
+                `,
+                transparent: true,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+
+            window.addEventListener('resize', onResize);
+        }
+
+        function onResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            renderer.setAnimationLoop(() => {
+                const time = clock.getElapsedTime();
+                particles.material.uniforms.uTime.value = time;
+                particles.rotation.y = time * 0.05; // 全体のゆっくりした回転
+                renderer.render(scene, camera);
+            });
+        }
+    </script>
+</body>
+</html>
